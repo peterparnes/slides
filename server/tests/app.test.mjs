@@ -1,0 +1,280 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeGoogle, startApp, ORIGIN } from './helpers.mjs';
+
+const decks = () => ({
+  old: {
+    name: 'Föreläsning 2024',
+    modifiedTime: '2024-03-01T10:00:00Z',
+    version: '10',
+    slides: [
+      {
+        id: 'a1',
+        title: 'Välkommen till kursen',
+        body: 'Det här är en kurs om hur vi bygger system och tjänster',
+        seed: 1,
+      },
+      {
+        id: 'a2',
+        title: 'Mobile learning',
+        body: 'This is about how we learn with mobile devices in the field',
+        seed: 2,
+      },
+    ],
+  },
+  new: {
+    name: 'Keynote 2026',
+    modifiedTime: '2026-11-01T10:00:00Z',
+    version: '5',
+    slides: [
+      {
+        id: 'b1',
+        title: 'Välkommen till kursen!',
+        body: 'Det här är en kurs om hur vi bygger system och tjänster',
+        seed: 3,
+      },
+      {
+        id: 'b2',
+        title: 'Tack',
+        body: '',
+        seed: 4,
+        notes: 'Avsluta med frågor från publiken och tacka arrangören',
+      },
+      {
+        id: 'b3',
+        title: 'Hemlig',
+        body: 'Skippad slide som ändå finns med i indexet för sökning',
+        seed: 6,
+        skipped: true,
+      },
+    ],
+  },
+});
+
+test('login is required, and wrong passwords are refused', async () => {
+  const s = await startApp(fakeGoogle(decks()));
+  try {
+    assert.equal((await s.call('/api/slides')).status, 401);
+    assert.equal(
+      (
+        await s.call('/api/login', {
+          method: 'POST',
+          body: { username: 'admin', password: 'fel-losenord-123' },
+        })
+      ).status,
+      401,
+    );
+    assert.equal((await s.login()).status, 200);
+    assert.equal((await s.call('/api/slides')).status, 200);
+    // Writes need the page's own origin and the CSRF token.
+    assert.equal(
+      (await s.call('/api/sync', { method: 'POST', headers: { Origin: 'https://evil.example' } })).status,
+      403,
+    );
+    assert.equal(
+      (await s.call('/api/sync', { method: 'POST', headers: { 'X-CSRF-Token': 'x' } })).status,
+      403,
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test('sync, search, language, groups and pictures', async () => {
+  const google = fakeGoogle(decks());
+  const s = await startApp(google);
+  try {
+    await s.login();
+    assert.equal((await s.call('/api/sync', { method: 'POST' })).status, 202);
+    await s.app.sync.wait();
+    const status = (await s.call('/api/sync')).data;
+    assert.equal(status.error, null);
+    assert.equal(status.done, 2);
+
+    // The skipped slide was missing from the PDF, so its picture came from the thumbnail call.
+    assert.deepEqual(
+      google.calls.filter(c => c[0] === 'thumb'),
+      [['thumb', 'new', 'b3']],
+    );
+
+    const all = (await s.call('/api/slides?grouped=0')).data;
+    assert.equal(all.total, 5);
+    assert.equal(all.slides[0].presentation, 'Keynote 2026');
+    assert.match(all.slides[0].url, /^https:\/\/docs\.google\.com\/presentation\/d\/new\/edit#slide=id\.b1$/);
+
+    // The two "Välkommen" slides share their text and become one group, the newest in front.
+    const grouped = (await s.call('/api/slides')).data;
+    assert.equal(grouped.total, 4);
+    const welcome = grouped.slides.find(x => x.title.startsWith('Välkommen'));
+    assert.equal(welcome.presentation, 'Keynote 2026');
+    assert.equal(welcome.groupSize, 2);
+    const versions = (await s.call(`/api/slides/${welcome.id}/versions`)).data.versions;
+    assert.deepEqual(
+      versions.map(v => v.presentation),
+      ['Keynote 2026', 'Föreläsning 2024'],
+    );
+
+    // Search covers titles, text and notes, by word prefix, with or without å, ä, ö.
+    assert.deepEqual(
+      (await s.call('/api/slides?q=mobil')).data.slides.map(x => x.title),
+      ['Mobile learning'],
+    );
+    assert.deepEqual(
+      (await s.call('/api/slides?q=arrangoren')).data.slides.map(x => x.title),
+      ['Tack'],
+    );
+    assert.equal((await s.call('/api/slides?q=keynote&grouped=0')).data.total, 3);
+
+    // Language: guessed per slide; "Tack" alone has too few words and takes the deck's language.
+    assert.deepEqual(
+      (await s.call('/api/slides?lang=en')).data.slides.map(x => x.title),
+      ['Mobile learning'],
+    );
+    const tack = all.slides.find(x => x.title === 'Tack');
+    assert.equal(tack.lang, 'sv');
+    const set = await s.call(`/api/slides/${tack.id}/language`, { method: 'POST', body: { lang: 'en' } });
+    assert.equal(set.data.lang, 'en');
+    assert.equal((await s.call('/api/slides?lang=en')).data.total, 2);
+
+    // Pictures need a session.
+    const img = await s.call(`/api/images/${tack.id}-s.webp`, { raw: true });
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get('content-type'), 'image/webp');
+    assert.equal((await fetch(`${s.base}/api/images/${tack.id}-s.webp`)).status, 401);
+
+    // A new version in Drive is read again; the language set by hand stays.
+    google.decks.new.version = '6';
+    google.decks.new.slides[1].title = 'Tack så mycket';
+    s.app.sync.start();
+    await s.app.sync.wait();
+    const again = (await s.call('/api/slides?q=tack')).data.slides[0];
+    assert.equal(again.title, 'Tack så mycket');
+    assert.equal(again.lang, 'en');
+
+    // A presentation that is gone from Drive leaves the index.
+    delete google.decks.old;
+    s.app.sync.start();
+    await s.app.sync.wait();
+    assert.equal((await s.call('/api/slides?grouped=0')).data.total, 3);
+    assert.equal((await s.call('/api/presentations')).data.presentations.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('basket makes a new presentation with pictures fetched through one-time addresses', async () => {
+  const google = fakeGoogle(decks());
+  const s = await startApp(google);
+  try {
+    await s.login();
+    s.app.sync.start();
+    await s.app.sync.wait();
+    const ids = (await s.call('/api/slides?grouped=0')).data.slides.slice(0, 2).map(x => x.id);
+    const made = await s.call('/api/basket', {
+      method: 'POST',
+      body: { slideIds: ids, title: 'Mitt urval' },
+    });
+    assert.equal(made.status, 201);
+    assert.equal(made.data.count, 2);
+    assert.match(made.data.url, /^https:\/\/docs\.google\.com\/presentation\/d\/new0\/edit$/);
+    const [, , requests] = google.calls.find(c => c[0] === 'batch');
+    const images = requests.filter(r => r.createImage);
+    assert.equal(images.length, 2);
+    assert.ok(requests.some(r => r.deleteObject?.objectId === 'first'));
+    const url = images[0].createImage.url;
+    assert.ok(url.startsWith(ORIGIN + '/api/share/'));
+    // Google fetches it without a session.
+    const png = await fetch(s.base + new URL(url).pathname);
+    assert.equal(png.status, 200);
+    assert.equal(png.headers.get('content-type'), 'image/png');
+    assert.equal((await fetch(s.base + '/api/share/' + 'a'.repeat(48) + '.png')).status, 404);
+    const notes = google.calls.filter(c => c[0] === 'batch')[1][2];
+    assert.match(notes[0].insertText.text, /^Från: Keynote 2026, slide 1\nhttps:\/\/docs\.google\.com/);
+    assert.equal((await s.call('/api/basket', { method: 'POST', body: { slideIds: [] } })).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test('MCP needs a token and lists its tools', async () => {
+  const google = fakeGoogle(decks());
+  const s = await startApp(google);
+  try {
+    const r = await fetch(s.base + '/api/mcp', { method: 'POST', body: '{}' });
+    assert.equal(r.status, 401);
+    assert.match(
+      r.headers.get('www-authenticate'),
+      /resource_metadata="https:\/\/slides\.example\/\.well-known/,
+    );
+    const meta = await (await fetch(s.base + '/.well-known/oauth-authorization-server')).json();
+    assert.equal(meta.authorization_endpoint, ORIGIN + '/api/oauth/authorize');
+
+    s.app.sync.start();
+    await s.app.sync.wait();
+    const list = await s.app.mcp.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    assert.ok(list.result.tools.some(t => t.name === 'search_slides'));
+    const found = await s.app.mcp.handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'search_slides', arguments: { query: 'välkommen' } },
+    });
+    const data = JSON.parse(found.result.content[0].text);
+    assert.equal(data.total, 1);
+    assert.equal(data.slides[0].group_size, 2);
+    const shown = await s.app.mcp.handle({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'get_slide', arguments: { id: data.slides[0].id } },
+    });
+    assert.equal(shown.result.content[1].type, 'image');
+  } finally {
+    await s.close();
+  }
+});
+
+test('the nightly run starts once a night at the set hour, and keeps a copy of the database', async () => {
+  const { mkdtempSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createApp } = await import('../app.mjs');
+  const { HASH, fakeRender } = await import('./helpers.mjs');
+  const { slideImages } = await import('../render.mjs');
+  const { dHash } = await import('../similarity.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'slides-night-'));
+  const google = fakeGoogle(decks());
+  let time = Date.parse('2026-12-08T01:10:00Z'); // 02:10 in Stockholm
+  const app = createApp({
+    dbPath: join(dir, 'slides.sqlite'),
+    imageDir: join(dir, 'images'),
+    passwordHash: HASH,
+    origin: ORIGIN,
+    google,
+    schedule: false,
+    render: { ...fakeRender(google), slideImages, dHash },
+  });
+  try {
+    const { createSync } = await import('../sync.mjs');
+    const sync = createSync({
+      store: app.store,
+      google,
+      imageDir: join(dir, 'images'),
+      backupDir: join(dir, 'backups'),
+      now: () => time,
+      render: { ...fakeRender(google), slideImages, dHash },
+    });
+    sync.nightly();
+    assert.equal(sync.wait(), null);
+    time = Date.parse('2026-12-08T02:10:00Z'); // 03:10
+    sync.nightly();
+    await sync.wait();
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(app.store.search({ grouped: false }).total, 5);
+    sync.nightly();
+    assert.equal(sync.wait(), null);
+    assert.deepEqual(readdirSync(join(dir, 'backups')), ['slides-2026-12-08.sqlite']);
+  } finally {
+    await new Promise(r => app.close(r));
+  }
+});
