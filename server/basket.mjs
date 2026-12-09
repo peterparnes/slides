@@ -15,11 +15,13 @@ const LINK_MINUTES = 15;
 export function basketService({ store, google, imageDir, origin, now = Date.now }) {
   const links = new Map();
 
-  function shareLink(slideId) {
+  // `issued` collects the tokens of one basket, so they can be withdrawn once Google is done.
+  function shareLink(slideId, issued = []) {
     const t = now();
     for (const [k, v] of links) if (v.expires < t) links.delete(k);
     const token = randomBytes(24).toString('hex');
     links.set(token, { slideId, expires: t + LINK_MINUTES * 60000 });
+    issued.push(token);
     return `${origin}/api/share/${token}.png`;
   }
 
@@ -51,7 +53,8 @@ export function basketService({ store, google, imageDir, origin, now = Date.now 
     const page = created.pageSize;
     const W = page.width.magnitude,
       H = page.height.magnitude;
-    const requests = [];
+    const requests = [],
+      issued = [];
     rows.forEach((row, i) => {
       const pageId = `basket_${String(i).padStart(3, '0')}`;
       // Fit the picture inside the page and centre it.
@@ -68,7 +71,7 @@ export function basketService({ store, google, imageDir, origin, now = Date.now 
         },
         {
           createImage: {
-            url: shareLink(row.id),
+            url: shareLink(row.id, issued),
             elementProperties: {
               pageObjectId: pageId,
               size: { width: { magnitude: w, unit: 'EMU' }, height: { magnitude: h, unit: 'EMU' } },
@@ -85,7 +88,12 @@ export function basketService({ store, google, imageDir, origin, now = Date.now 
       );
     });
     for (const s of created.slides || []) requests.push({ deleteObject: { objectId: s.objectId } });
-    await google.batchUpdate(created.presentationId, requests);
+    try {
+      await google.batchUpdate(created.presentationId, requests);
+    } finally {
+      // Google has copied the pictures into the presentation (or given up): the addresses go.
+      for (const token of issued) links.delete(token);
+    }
 
     // Where each slide came from, in its speaker notes.
     const made = await google.getPresentation(created.presentationId);

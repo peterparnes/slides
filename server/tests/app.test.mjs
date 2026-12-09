@@ -142,14 +142,40 @@ test('sync, search, language, groups and pictures', async () => {
     assert.equal(img.headers.get('content-type'), 'image/webp');
     assert.equal((await fetch(`${s.base}/api/images/${tack.id}-s.webp`)).status, 401);
 
-    // A new version in Drive is read again; the language set by hand stays.
+    // A new version in Drive is read again; the language set by hand stays, and every slide that
+    // is still there keeps its id, even when slides were added or moved before it.
+    const idsBefore = new Map(all.slides.map(x => [x.url, x.id]));
     google.decks.new.version = '6';
     google.decks.new.slides[1].title = 'Tack så mycket';
+    google.decks.new.slides.unshift({ id: 'b0', title: 'Ny första slide', body: '', seed: 7 });
     s.app.sync.start();
     await s.app.sync.wait();
     const again = (await s.call('/api/slides?q=tack')).data.slides[0];
     assert.equal(again.title, 'Tack så mycket');
     assert.equal(again.lang, 'en');
+    assert.equal(again.id, tack.id);
+    assert.equal(again.position, 2);
+    for (const x of (await s.call('/api/slides?grouped=0')).data.slides)
+      if (idsBefore.has(x.url)) assert.equal(x.id, idsBefore.get(x.url), x.title);
+    google.decks.new.slides.shift();
+
+    // A full sync that fails half way keeps the pictures the index points at.
+    const picture = async id => (await s.call(`/api/images/${id}-s.webp`, { raw: true })).status;
+    const exportPdf = google.exportPdf;
+    google.exportPdf = async () => {
+      throw Object.assign(Error('Google svarade 500'), { status: 500 });
+    };
+    s.app.sync.start({ full: true });
+    await s.app.sync.wait();
+    assert.match(s.app.sync.status().error, /kunde inte läsas/);
+    for (const x of (await s.call('/api/slides?grouped=0')).data.slides)
+      assert.equal(await picture(x.id), 200);
+    google.exportPdf = exportPdf;
+    // The same version read again in full also leaves working pictures, and no stray directories.
+    s.app.sync.start({ full: true });
+    await s.app.sync.wait();
+    for (const x of (await s.call('/api/slides?grouped=0')).data.slides)
+      assert.equal(await picture(x.id), 200);
 
     // A presentation that is gone from Drive leaves the index.
     delete google.decks.old;
@@ -183,10 +209,10 @@ test('basket makes a new presentation with pictures fetched through one-time add
     assert.ok(requests.some(r => r.deleteObject?.objectId === 'first'));
     const url = images[0].createImage.url;
     assert.ok(url.startsWith(ORIGIN + '/api/share/'));
-    // Google fetches it without a session.
-    const png = await fetch(s.base + new URL(url).pathname);
-    assert.equal(png.status, 200);
-    assert.equal(png.headers.get('content-type'), 'image/png');
+    // Google fetched it without a session while the presentation was made; afterwards it is gone.
+    assert.equal(google.fetched[0].status, 200);
+    assert.equal(google.fetched[0].type, 'image/png');
+    assert.equal((await fetch(s.base + new URL(url).pathname)).status, 404);
     assert.equal((await fetch(s.base + '/api/share/' + 'a'.repeat(48) + '.png')).status, 404);
     const notes = google.calls.filter(c => c[0] === 'batch')[1][2];
     assert.match(notes[0].insertText.text, /^Från: Keynote 2026, slide 1\nhttps:\/\/docs\.google\.com/);

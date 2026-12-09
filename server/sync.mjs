@@ -1,4 +1,5 @@
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { slideText } from './extract.mjs';
 import { detectLanguage } from './lang.mjs';
@@ -20,13 +21,6 @@ export const stockholm = (time = Date.now()) => {
       .map(p => [p.type, p.value]),
   );
   return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
-};
-
-const majority = langs => {
-  const counts = {};
-  for (const l of langs) if (l === 'sv' || l === 'en') counts[l] = (counts[l] || 0) + 1;
-  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-  return best ? best[0] : 'unknown';
 };
 
 /**
@@ -78,82 +72,37 @@ export function createSync({
     const presentation = await google.getPresentation(file.id);
     const slides = presentation.slides || [];
     const pictures = await picturesFor(file.id, slides);
-    const dir = join(safe(file.id), safe(file.version));
-    await mkdir(join(imageDir, dir), { recursive: true });
-    const read = [];
-    for (const [position, slide] of slides.entries()) {
-      const text = slideText(slide);
-      const png = pictures.get(slide.objectId);
-      const images = await render.slideImages(png);
-      const name = join(dir, String(position));
-      await writeFile(join(imageDir, name + '-l.webp'), images.large);
-      await writeFile(join(imageDir, name + '-s.webp'), images.small);
-      read.push({
-        ...text,
-        objectId: slide.objectId,
-        position,
-        guess: detectLanguage([text.title, text.body, text.notes].join('\n')),
-        dhash: await render.dHash(png),
-        width: images.width,
-        height: images.height,
-        image: name,
-      });
-    }
-    const deckLang = majority(read.map(r => r.guess));
-    const overrides = new Map(
-      db
-        .prepare('SELECT object_id, lang FROM lang_overrides WHERE presentation_id=?')
-        .all(file.id)
-        .map(r => [r.object_id, r.lang]),
-    );
-    const old = db.prepare('SELECT version FROM presentations WHERE id=?').get(file.id);
-    db.exec('BEGIN');
+    // Each read gets a directory of its own, so the pictures the index points at now stay in
+    // place until the new ones are committed, also when the same version is read again.
+    const dir = join(safe(file.id), `${safe(file.version)}-${randomBytes(4).toString('hex')}`);
     try {
-      removeRows(file.id);
-      db.prepare(
-        `INSERT INTO presentations(id,name,modified,version,url,lang,slide_count,synced,error) VALUES(?,?,?,?,?,?,?,?,NULL)`,
-      ).run(
-        file.id,
-        file.name,
-        file.modifiedTime,
-        String(file.version),
-        file.webViewLink,
-        deckLang,
-        read.length,
-        new Date(now()).toISOString(),
-      );
-      const insert = db.prepare(
-        `INSERT INTO slides(presentation_id,object_id,position,title,body,notes,lang,detected_lang,skipped,dhash,width,height,image)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      );
-      const fts = db.prepare('INSERT INTO slides_fts(rowid,title,body,notes,presentation) VALUES(?,?,?,?,?)');
-      for (const r of read) {
-        const detected = r.guess === 'unknown' ? deckLang : r.guess;
-        const { lastInsertRowid } = insert.run(
-          file.id,
-          r.objectId,
-          r.position,
-          r.title,
-          r.body,
-          r.notes,
-          overrides.get(r.objectId) || detected,
-          detected,
-          r.skipped ? 1 : 0,
-          r.dhash,
-          r.width,
-          r.height,
-          r.image,
-        );
-        fts.run(lastInsertRowid, r.title, r.body, r.notes, file.name);
+      await mkdir(join(imageDir, dir), { recursive: true });
+      const read = [];
+      for (const [position, slide] of slides.entries()) {
+        const text = slideText(slide);
+        const png = pictures.get(slide.objectId);
+        const images = await render.slideImages(png);
+        const name = join(dir, String(position));
+        await writeFile(join(imageDir, name + '-l.webp'), images.large);
+        await writeFile(join(imageDir, name + '-s.webp'), images.small);
+        read.push({
+          ...text,
+          objectId: slide.objectId,
+          position,
+          guess: detectLanguage([text.title, text.body, text.notes].join('\n')),
+          dhash: await render.dHash(png),
+          width: images.width,
+          height: images.height,
+          image: name,
+        });
       }
-      db.exec('COMMIT');
+      const oldDirs = store.write(file, read, now());
+      for (const old of oldDirs)
+        if (old !== dir) await rm(join(imageDir, old), { recursive: true, force: true });
     } catch (e) {
-      db.exec('ROLLBACK');
       await rm(join(imageDir, dir), { recursive: true, force: true });
       throw e;
     }
-    if (old && old.version !== String(file.version))
-      await rm(join(imageDir, safe(file.id), safe(old.version)), { recursive: true, force: true });
   }
 
   function removeRows(id) {
@@ -220,7 +169,7 @@ export function createSync({
         }
         status.done++;
       }
-      status.groups = store.regroup();
+      status.groups = await store.regroup();
       if (failures.length)
         status.error = `${failures.length} presentationer kunde inte läsas: ${failures.slice(0, 3).join(', ')}`;
       store.setSetting('lastSync', new Date(now()).toISOString());

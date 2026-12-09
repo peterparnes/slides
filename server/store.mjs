@@ -1,5 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
-import { groupSlides, newestFirst } from './similarity.mjs';
+import { Worker } from 'node:worker_threads';
+import { newestFirst } from './similarity.mjs';
+
+const inWorker = (slides, options) =>
+  new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./group-worker.mjs', import.meta.url), {
+      workerData: { slides, options },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', code => code && reject(Error(`Grupperingen avbröts (${code}).`)));
+  });
 import { LANGUAGES } from './lang.mjs';
 import { fault } from './http.mjs';
 
@@ -32,6 +43,13 @@ export function ftsQuery(q) {
     .map(w => `"${w}"*`)
     .join(' ');
 }
+
+const majority = langs => {
+  const counts = {};
+  for (const l of langs) if (l === 'sv' || l === 'en') counts[l] = (counts[l] || 0) + 1;
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return best ? best[0] : 'unknown';
+};
 
 const publicSlide = r => ({
   id: r.id,
@@ -162,25 +180,129 @@ export function slideStore(db) {
           .map(r => [r.lang, r.n]),
       ),
 
+    /**
+     * Saves a presentation as just read from Drive. A slide keeps its id for as long as it is in
+     * the presentation (Google's object id stays the same when a slide is edited or moved), so a
+     * slide chosen in the basket or by an MCP client is still the same slide after a sync. Returns
+     * the picture directories the presentation used before, for the caller to remove.
+     */
+    write(file, read, time = Date.now()) {
+      const deckLang = majority(read.map(r => r.guess));
+      const overrides = new Map(
+        db
+          .prepare('SELECT object_id, lang FROM lang_overrides WHERE presentation_id=?')
+          .all(file.id)
+          .map(r => [r.object_id, r.lang]),
+      );
+      const before = db
+        .prepare('SELECT id, object_id, image FROM slides WHERE presentation_id=?')
+        .all(file.id);
+      const existing = new Map(before.map(r => [r.object_id, r.id]));
+      const oldDirs = new Set(
+        before.filter(r => r.image).map(r => r.image.split('/').slice(0, -1).join('/')),
+      );
+      const keep = new Set(read.map(r => r.objectId));
+      db.exec('BEGIN');
+      try {
+        db.prepare(
+          `INSERT INTO presentations(id,name,modified,version,url,lang,slide_count,synced,error) VALUES(?,?,?,?,?,?,?,?,NULL)
+           ON CONFLICT(id) DO UPDATE SET name=excluded.name, modified=excluded.modified, version=excluded.version,
+             url=excluded.url, lang=excluded.lang, slide_count=excluded.slide_count, synced=excluded.synced, error=NULL`,
+        ).run(
+          file.id,
+          file.name,
+          file.modifiedTime,
+          String(file.version),
+          file.webViewLink,
+          deckLang,
+          read.length,
+          new Date(time).toISOString(),
+        );
+        const dropFts = db.prepare('DELETE FROM slides_fts WHERE rowid=?');
+        for (const r of before)
+          if (!keep.has(r.object_id)) {
+            dropFts.run(r.id);
+            db.prepare('DELETE FROM slides WHERE id=?').run(r.id);
+          }
+        const insert = db.prepare(
+          `INSERT INTO slides(presentation_id,object_id,position,title,body,notes,lang,detected_lang,skipped,dhash,width,height,image)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        );
+        const update = db.prepare(
+          `UPDATE slides SET position=?, title=?, body=?, notes=?, lang=?, detected_lang=?, skipped=?, dhash=?,
+             width=?, height=?, image=? WHERE id=?`,
+        );
+        const fts = db.prepare(
+          'INSERT INTO slides_fts(rowid,title,body,notes,presentation) VALUES(?,?,?,?,?)',
+        );
+        for (const r of read) {
+          const detected = r.guess === 'unknown' ? deckLang : r.guess;
+          const lang = overrides.get(r.objectId) || detected;
+          let id = existing.get(r.objectId);
+          if (id) {
+            update.run(
+              r.position,
+              r.title,
+              r.body,
+              r.notes,
+              lang,
+              detected,
+              r.skipped ? 1 : 0,
+              r.dhash,
+              r.width,
+              r.height,
+              r.image,
+              id,
+            );
+            dropFts.run(id);
+          } else
+            id = Number(
+              insert.run(
+                file.id,
+                r.objectId,
+                r.position,
+                r.title,
+                r.body,
+                r.notes,
+                lang,
+                detected,
+                r.skipped ? 1 : 0,
+                r.dhash,
+                r.width,
+                r.height,
+                r.image,
+              ).lastInsertRowid,
+            );
+          fts.run(id, r.title, r.body, r.notes, file.name);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      return [...oldDirs];
+    },
+
     /** Groups again after a sync. */
-    regroup(options) {
+    async regroup(options = {}) {
       const rows = db
         .prepare(
           `SELECT s.id, s.dhash, s.title || '\n' || s.body AS text, s.position, p.modified
            FROM slides s JOIN presentations p ON p.id=s.presentation_id`,
         )
         .all();
-      const groups = groupSlides(rows, options);
+      const groups = await inWorker(rows, options);
       const update = db.prepare('UPDATE slides SET group_id=?, group_size=? WHERE id=?');
       db.exec('BEGIN');
       try {
-        for (const [id, g] of groups) update.run(g.group, g.size, id);
+        // Slides removed while the worker ran are simply not there to update.
+        for (const [id, group, size] of groups) update.run(group, size, id);
         db.exec('COMMIT');
       } catch (e) {
         db.exec('ROLLBACK');
         throw e;
       }
-      return new Set([...groups.values()].map(g => g.group)).size;
+      return new Set(groups.map(g => g[1])).size;
     },
     newestFirst,
   };

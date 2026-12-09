@@ -116,8 +116,16 @@ export function fakeGoogle(decks) {
       };
       return this.created[id];
     },
+    fetched: [],
     async batchUpdate(id, requests) {
       calls.push(['batch', id, requests]);
+      // Google fetches each picture while the request runs.
+      for (const r of requests)
+        if (r.createImage) {
+          const path = new URL(r.createImage.url).pathname;
+          const response = await fetch(this.base + path);
+          this.fetched.push({ status: response.status, type: response.headers.get('content-type') });
+        }
       const made = requests
         .filter(r => r.createSlide)
         .map(r => ({
@@ -157,6 +165,7 @@ export async function startApp(google, options = {}) {
   });
   await new Promise(r => app.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.address().port}`;
+  google.base = base;
   let cookie = '',
     csrf = '';
   async function call(path, { method = 'GET', body, raw = false, headers = {} } = {}) {
