@@ -55,7 +55,7 @@ Behörigheter: läsa Drive (`drive.readonly`) och skapa och ändra presentatione
 
 ## Installation på servern
 
-Samma mönster som lb3 (`server/deploy/install.sh`): tester och bygge som `parnes`, inget från repot körs som root, tjänsten i `/opt/slides` som användaren `slides`, systemd-enheten `slides`, miljöfil `/etc/slides.env`, proxyfil `/etc/apache2/slides-proxy.conf` som inkluderas från vhosten, intern port 3104.
+Samma mönster som lb3 (`server/deploy/install.sh`): tester och bygge som `parnes`, inget från repot körs som root, tjänsten i `/opt/slides` som användaren `slides`, systemd-enheten `slides`, miljöfil `/etc/slides.env`, proxyfil `/etc/apache2/slides-proxy.conf` som inkluderas från vhosten, intern port 3106.
 
 Före första installationen:
 

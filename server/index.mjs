@@ -12,7 +12,7 @@ const server = createApp({
   syncYears: Number(process.env.SYNC_YEARS || 3),
   syncHour: Number(process.env.SYNC_HOUR || 3),
 });
-server.listen(Number(process.env.PORT || 3104), '127.0.0.1', () =>
+server.listen(Number(process.env.PORT || 3106), '127.0.0.1', () =>
   console.log('Slides listening on loopback'),
 );
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => process.exit(0)));
