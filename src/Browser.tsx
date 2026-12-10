@@ -13,6 +13,7 @@ import {
 import SlideDialog from "./SlideDialog";
 import Basket, { useBasket } from "./Basket";
 import Settings from "./Settings";
+import SyncPanel from "./SyncPanel";
 
 const PAGE = 120;
 const SIZES = [160, 220, 300, 420];
@@ -39,6 +40,7 @@ export default function Browser({ onLogout }: { onLogout: () => void }) {
   const basket = useBasket();
   const sentinel = useRef<HTMLDivElement>(null);
   const request = useRef(0);
+  const lastDone = useRef(0);
 
   // Searching starts a moment after typing stops.
   useEffect(() => {
@@ -102,11 +104,18 @@ export default function Browser({ onLogout }: { onLogout: () => void }) {
     const t = setInterval(async () => {
       const s = await api<SyncStatus>("sync");
       setSync(s);
+      // Each finished presentation shows up in the list and the counts right away.
+      if (s.done !== lastDone.current) {
+        lastDone.current = s.done;
+        refreshMeta();
+        // Only while the first page is shown, so a scrolled grid does not jump.
+        if (window.scrollY < 400) load(0);
+      }
       if (!s.running) {
         refreshMeta();
         load(0);
       }
-    }, 2000);
+    }, 1500);
     return () => clearInterval(t);
   }, [sync?.running, refreshMeta, load]);
 
@@ -216,7 +225,7 @@ export default function Browser({ onLogout }: { onLogout: () => void }) {
           </label>
           <span className="ml-auto text-sm text-stone-500">
             {sync?.running
-              ? `Synkar ${sync.done}/${sync.total || "…"} ${sync.current}`
+              ? `Synkar ${Math.min(sync.done + 1, sync.total || 1)}/${sync.total || "…"}`
               : sync?.lastSync
                 ? `Synkad ${when(sync.lastSync)}`
                 : sync?.connected === false
@@ -231,6 +240,7 @@ export default function Browser({ onLogout }: { onLogout: () => void }) {
             Synka nu
           </button>
         </div>
+        {sync?.running && <SyncPanel sync={sync} />}
         {sync?.error && !sync.running && (
           <p className="mx-auto max-w-screen-2xl px-4 pb-2 text-sm text-red-700">
             {sync.error}
@@ -295,9 +305,11 @@ export default function Browser({ onLogout }: { onLogout: () => void }) {
         <div ref={sentinel} className="h-16" />
         {!loading && !slides.length && (
           <p className="py-16 text-center text-stone-500">
-            {sync?.lastSync
-              ? "Inga slides matchar."
-              : "Inga slides än. Tryck på Synka nu."}
+            {sync?.running
+              ? "Slides dyker upp här allt eftersom presentationerna blir klara."
+              : sync?.lastSync
+                ? "Inga slides matchar."
+                : "Inga slides än. Tryck på Synka nu."}
           </p>
         )}
       </main>

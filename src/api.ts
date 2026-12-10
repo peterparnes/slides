@@ -77,6 +77,27 @@ export interface SyncStatus {
   error: string | null;
   lastSync: string | null;
   connected: boolean;
+  phase: string;
+  phaseText?: string;
+  step: number;
+  steps: number;
+  waiting: {
+    until: string;
+    reason: "quota" | "server";
+    attempt: number;
+  } | null;
+  succeeded: number;
+  failed: number;
+  slidesRead: number;
+  remainingSeconds: number | null;
+  recent: {
+    time: string;
+    name: string;
+    ok: boolean;
+    slides?: number;
+    seconds?: number;
+    error?: string;
+  }[];
 }
 
 export const imageUrl = (id: number, size: "s" | "l") =>

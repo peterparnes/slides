@@ -39,6 +39,8 @@ export function createSync({
   render = { pdfPages, slideImages, dHash },
 }) {
   const db = store.db;
+  // What the web app shows while a sync runs: which presentation, which step, how far into it,
+  // whether Google makes it wait, a time estimate and the latest finished presentations.
   const status = {
     running: false,
     started: null,
@@ -46,15 +48,51 @@ export function createSync({
     done: 0,
     total: 0,
     current: '',
+    phase: '',
+    step: 0,
+    steps: 0,
+    waiting: null,
+    succeeded: 0,
+    failed: 0,
+    slidesRead: 0,
+    remainingSeconds: null,
+    recent: [],
     error: null,
   };
+  const PHASES = {
+    list: 'Hämtar listan över presentationer',
+    read: 'Läser text och anteckningar',
+    pdf: 'Exporterar PDF från Drive',
+    thumbs: 'Hämtar bilder en och en',
+    images: 'Gör bilder av varje slide',
+    save: 'Sparar',
+    group: 'Grupperar nästan lika slides',
+  };
+  const phase = (name, steps = 0) =>
+    Object.assign(status, { phase: name, phaseText: PHASES[name], step: 0, steps });
+  const durations = [];
+  const remember = event => {
+    status.recent.unshift({ time: new Date(now()).toISOString(), ...event });
+    status.recent.length = Math.min(status.recent.length, 30);
+  };
+  if (google?.hooks)
+    google.hooks.onWait = w => {
+      status.waiting = w && {
+        until: new Date(now() + w.ms).toISOString(),
+        reason: w.quota ? 'quota' : 'server',
+        attempt: w.attempt,
+      };
+    };
   let task = null,
     timer = null;
 
   async function picturesFor(id, slides) {
     let pages = null;
     try {
-      pages = await render.pdfPages(await google.exportPdf(id));
+      phase('pdf');
+      const pdf = await google.exportPdf(id);
+      phase('images', slides.length);
+      pages = await render.pdfPages(pdf);
     } catch (error) {
       // Too large to export as PDF: fetch each slide's picture instead. Any other error stops
       // this presentation, which is tried again at the next sync.
@@ -66,8 +104,9 @@ export function createSync({
     if (pages?.length === slides.length) byId = new Map(slides.map((s, i) => [s.objectId, pages[i]]));
     else if (pages?.length === shown.length) byId = new Map(shown.map((s, i) => [s.objectId, pages[i]]));
     const missing = slides.filter(s => !byId.has(s.objectId));
+    if (missing.length) phase('thumbs', missing.length);
     for (const [i, s] of missing.entries()) {
-      status.current = `${status.name} (bild ${i + 1}/${missing.length})`;
+      status.step = i + 1;
       byId.set(s.objectId, await google.thumbnail(id, s.objectId));
     }
     return byId;
@@ -75,6 +114,7 @@ export function createSync({
 
   async function readPresentation(file) {
     const began = Date.now();
+    phase('read');
     const presentation = await google.getPresentation(file.id);
     const slides = presentation.slides || [];
     console.log(`Läser "${file.name}" (${file.id}), ${slides.length} slides`);
@@ -85,7 +125,9 @@ export function createSync({
     try {
       await mkdir(join(imageDir, dir), { recursive: true });
       const read = [];
+      phase('images', slides.length);
       for (const [position, slide] of slides.entries()) {
+        status.step = position + 1;
         const text = slideText(slide);
         const png = pictures.get(slide.objectId);
         const images = await render.slideImages(png);
@@ -103,10 +145,15 @@ export function createSync({
           image: name,
         });
       }
+      phase('save');
       const oldDirs = store.write(file, read, now());
       for (const old of oldDirs)
         if (old !== dir) await rm(join(imageDir, old), { recursive: true, force: true });
-      console.log(`Klar med "${file.name}" på ${Math.round((Date.now() - began) / 1000)} s`);
+      const seconds = Math.round((Date.now() - began) / 1000);
+      console.log(`Klar med "${file.name}" på ${seconds} s`);
+      durations.push(seconds);
+      status.slidesRead += slides.length;
+      remember({ name: file.name, ok: true, slides: slides.length, seconds });
     } catch (e) {
       await rm(join(imageDir, dir), { recursive: true, force: true });
       throw e;
@@ -129,7 +176,15 @@ export function createSync({
       total: 0,
       error: null,
       current: '',
+      waiting: null,
+      succeeded: 0,
+      failed: 0,
+      slidesRead: 0,
+      remainingSeconds: null,
+      recent: [],
     });
+    durations.length = 0;
+    phase('list');
     // Remembered, so that a sync cut short by a restart carries on when the service starts again.
     store.setSetting('syncPending', '1');
     try {
@@ -159,7 +214,10 @@ export function createSync({
         status.current = status.name = file.name;
         try {
           await readPresentation(file);
+          status.succeeded++;
         } catch (error) {
+          status.failed++;
+          remember({ name: file.name, ok: false, error: error.message });
           console.error(
             `Kunde inte läsa "${file.name}" (${file.id}): ${error.status || ''} ${error.reason || ''} ${error.message}`,
           );
@@ -181,7 +239,13 @@ export function createSync({
             );
         }
         status.done++;
+        if (durations.length)
+          status.remainingSeconds = Math.round(
+            (durations.reduce((a, b) => a + b, 0) / durations.length) * (status.total - status.done),
+          );
       }
+      status.current = '';
+      phase('group');
       status.groups = await store.regroup();
       if (failures.length)
         status.error = `${failures.length} presentationer kunde inte läsas: ${failures.slice(0, 3).join(', ')}`;
@@ -196,6 +260,9 @@ export function createSync({
     } finally {
       status.running = false;
       status.current = '';
+      status.waiting = null;
+      status.remainingSeconds = null;
+      phase('');
       status.finished = new Date(now()).toISOString();
     }
   }

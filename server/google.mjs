@@ -45,6 +45,8 @@ export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, r
   // Drive answers 403 (not 429) when a quota per minute is used up; those are waited out too.
   const RATE_REASONS = ['rateLimitExceeded', 'userRateLimitExceeded', 'RESOURCE_EXHAUSTED'];
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  // The sync listens here to show in the web app when Google makes it wait.
+  const hooks = { onWait: null };
 
   async function call(url, { method = 'GET', body, raw = false, timeout = 60000 } = {}) {
     for (let attempt = 0; ; attempt++) {
@@ -69,7 +71,12 @@ export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, r
         console.log(
           `Google ${response.status} ${reason || ''}: väntar ${Math.round(ms / 1000)} s (${attempt + 1}/5)`,
         );
-        await wait(ms * retryScale);
+        hooks.onWait?.({ ms, status: response.status, reason, attempt: attempt + 1, quota });
+        try {
+          await wait(ms * retryScale);
+        } finally {
+          hooks.onWait?.(null);
+        }
         continue;
       }
       const error = Error(data.error?.message || `Google svarade ${response.status}`);
@@ -88,6 +95,7 @@ export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, r
   }
 
   return {
+    hooks,
     /** The presentations the account owns, changed after `since` (an ISO time). */
     async listPresentations(since) {
       const q = [
