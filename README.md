@@ -74,7 +74,7 @@ sudo ./server/deploy/install.sh           # frågar efter lösenord första gån
 
 Scriptet hittar vhosten själv (den fil i `sites-enabled` med `ServerName slides.parnes.com` och SSL); ange annars `APACHE_VHOST=...`. `--reset-password` byter lösenord och loggar ut alla. Logga sedan in och lägg till en passkey under ⚙︎.
 
-Felsökning: `journalctl -u slides -f`. Föregående versioner ligger i `/opt/slides/app.previous.*`, konfiguration före varje installation i `/var/backups/slides/install-*`.
+Felsökning: `sudo journalctl -u slides -f` visar synken presentation för presentation ("Läser …", "Klar med … på 12 s", "Kunde inte läsa …", och "Google 403 …: väntar 20 s" när en kvot hos Google tar slut). Synkstatus på en gång: `sudo journalctl -u slides --since today --no-pager | grep -E 'Synk|Kunde inte'`. Föregående versioner ligger i `/opt/slides/app.previous.*`, konfiguration före varje installation i `/var/backups/slides/install-*`.
 
 ## MCP-koppling
 

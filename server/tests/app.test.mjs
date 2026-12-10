@@ -91,7 +91,8 @@ test('sync, search, language, groups and pictures', async () => {
     assert.equal(status.error, null);
     assert.equal(status.done, 2);
 
-    // The skipped slide was missing from the PDF, so its picture came from the thumbnail call.
+    // Too large for a PDF: every picture comes from the thumbnail call.
+    // (The skipped slide was missing from the PDF, so its picture came from the thumbnail call.)
     assert.deepEqual(
       google.calls.filter(c => c[0] === 'thumb'),
       [['thumb', 'new', 'b3']],
@@ -158,6 +159,19 @@ test('sync, search, language, groups and pictures', async () => {
     for (const x of (await s.call('/api/slides?grouped=0')).data.slides)
       if (idsBefore.has(x.url)) assert.equal(x.id, idsBefore.get(x.url), x.title);
     google.decks.new.slides.shift();
+
+    // A failed PDF export that is not about size fails that presentation; it does not fall back to
+    // the slow picture-by-picture route.
+    const thumbsBefore = google.calls.filter(c => c[0] === 'thumb').length;
+    const exportOk = google.exportPdf;
+    google.exportPdf = async () => {
+      throw Object.assign(Error('Rate Limit Exceeded'), { status: 403, reason: 'userRateLimitExceeded' });
+    };
+    s.app.sync.start({ full: true });
+    await s.app.sync.wait();
+    assert.match(s.app.sync.status().error, /2 presentationer kunde inte läsas/);
+    assert.equal(google.calls.filter(c => c[0] === 'thumb').length, thumbsBefore);
+    google.exportPdf = exportOk;
 
     // A full sync that fails half way keeps the pictures the index points at.
     const picture = async id => (await s.call(`/api/images/${id}-s.webp`, { raw: true })).status;
@@ -302,5 +316,43 @@ test('the nightly run starts once a night at the set hour, and keeps a copy of t
     assert.deepEqual(readdirSync(join(dir, 'backups')), ['slides-2026-12-08.sqlite']);
   } finally {
     await new Promise(r => app.close(r));
+  }
+});
+
+test('a presentation too large for PDF export is read picture by picture', async () => {
+  const google = fakeGoogle(decks());
+  google.exportPdf = async id => {
+    if (id === 'old')
+      throw Object.assign(Error('too large'), { status: 403, reason: 'exportSizeLimitExceeded' });
+    return Buffer.from(id);
+  };
+  const s = await startApp(google);
+  try {
+    s.app.sync.start();
+    await s.app.sync.wait();
+    assert.equal(s.app.sync.status().error, null);
+    assert.deepEqual(
+      google.calls.filter(c => c[0] === 'thumb' && c[1] === 'old').map(c => c[2]),
+      ['a1', 'a2'],
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test('a sync cut short by a restart starts again when the service starts', async () => {
+  const google = fakeGoogle(decks());
+  const s = await startApp(google);
+  try {
+    s.app.sync.start();
+    await s.app.sync.wait();
+    assert.equal(s.app.store.setting('syncPending'), '0');
+    s.app.store.setSetting('syncPending', '1');
+    s.app.sync.schedule();
+    assert.equal(s.app.sync.status().running, true);
+    await s.app.sync.wait();
+    s.app.sync.stop();
+  } finally {
+    await s.close();
   }
 });
