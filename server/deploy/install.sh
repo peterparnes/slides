@@ -11,7 +11,7 @@ NPM_BIN="${NPM_BIN:-/usr/local/bin/npm}"
 PDFTOPPM_BIN="${PDFTOPPM_BIN:-/usr/bin/pdftoppm}"
 BUILD_USER="${BUILD_USER:-parnes}"
 PUBLIC_ORIGIN="${PUBLIC_ORIGIN:-https://slides.parnes.com}"
-PORT="${PORT:-3104}"
+PORT="${PORT:-3106}"
 APACHE_VHOST="${APACHE_VHOST:-}"
 DOCUMENT_ROOT="${DOCUMENT_ROOT:-/local/1/httpd/slides.parnes.com}"
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/slides}"
@@ -39,7 +39,7 @@ Standardvärden:
   Apache-vhost     den fil i /etc/apache2/sites-enabled/ som har ServerName slides.parnes.com
                    och SSL (skapad av certbot)
   DocumentRoot     /local/1/httpd/slides.parnes.com
-  intern port      3104
+  intern port      3106
   data             /var/lib/slides (databas, bilder, nattliga kopior)
 
 Före första installationen:
