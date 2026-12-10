@@ -55,6 +55,8 @@ test('login is required, and wrong passwords are refused', async () => {
   const s = await startApp(fakeGoogle(decks()));
   try {
     assert.equal((await s.call('/api/slides')).status, 401);
+    // The health check answers without a login, and tells nothing about the slides.
+    assert.deepEqual((await s.call('/api/health')).data, { ok: true, service: 'slides', syncing: false });
     assert.equal(
       (
         await s.call('/api/login', {

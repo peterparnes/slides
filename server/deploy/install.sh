@@ -398,7 +398,7 @@ info "Startar tjänsten"
 systemctl daemon-reload
 systemctl enable slides >/dev/null
 systemctl restart slides
-health="http://127.0.0.1:$PORT/.well-known/oauth-authorization-server"
+health="http://127.0.0.1:$PORT/api/health"
 for _ in {1..20}; do
   if curl --silent --fail "$health" >/dev/null; then break; fi
   sleep 0.5
