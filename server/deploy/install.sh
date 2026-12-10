@@ -100,6 +100,10 @@ validate() {
   need_file "$APACHE_VHOST"
   grep -Eq "^[[:space:]]*ServerName[[:space:]]+${PUBLIC_HOST//./\\.}([[:space:]]|$)" "$APACHE_VHOST" || die "Vhosten är inte $PUBLIC_HOST: $APACHE_VHOST"
   grep -Fq "DocumentRoot $DOCUMENT_ROOT" "$APACHE_VHOST" || die "Vhostens DocumentRoot är inte $DOCUMENT_ROOT. Ändra vhosten eller ange DOCUMENT_ROOT=..."
+  # certbot enables the vhost as a symlink into sites-available. Change the file it points to, so the
+  # link stays a link, and never take a mode from the link itself (links are always 777).
+  VHOST_FILE="$(readlink -f "$APACHE_VHOST")"
+  [[ "$VHOST_FILE" == /etc/apache2/* && -f "$VHOST_FILE" ]] || die "Vhosten pekar utanför /etc/apache2: $APACHE_VHOST -> $VHOST_FILE"
   [[ -d "$DOCUMENT_ROOT" ]] || die "DocumentRoot saknas: $DOCUMENT_ROOT (sudo install -d -m 755 $DOCUMENT_ROOT)"
   # The published site must be a directory of its own that only root writes to, as for lb3.
   local docroot_real repo_real
@@ -210,6 +214,12 @@ UNIT
 <If "tolower(%{HTTP_HOST}) != '$PUBLIC_HOST'">
     Redirect permanent / $PUBLIC_ORIGIN/
 </If>
+<Directory "$DOCUMENT_ROOT">
+    Options None
+    AllowOverride None
+    Require all granted
+    DirectoryIndex index.html
+</Directory>
 ProxyPass        /api/ http://127.0.0.1:$PORT/api/
 ProxyPassReverse /api/ http://127.0.0.1:$PORT/api/
 ProxyPass        /.well-known/oauth-protected-resource http://127.0.0.1:$PORT/.well-known/oauth-protected-resource
@@ -263,12 +273,15 @@ install_application() {
 }
 
 ensure_apache_include() {
-  local include_line="IncludeOptional $PROXY_FILE" tmp
-  awk -v expected="$include_line" '{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); if ($0 == expected) found=1 } END { exit !found }' "$APACHE_VHOST" && return 0
-  [[ "$(grep -c '</VirtualHost>' "$APACHE_VHOST")" == "1" ]] || die "Vhosten måste innehålla exakt ett </VirtualHost>."
+  local include_line="IncludeOptional $PROXY_FILE" tmp mode
+  # Only root may write Apache configuration (an earlier version of this script left the vhost 777).
+  chmod go-w "$VHOST_FILE"
+  awk -v expected="$include_line" '{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); if ($0 == expected) found=1 } END { exit !found }' "$VHOST_FILE" && return 0
+  [[ "$(grep -c '</VirtualHost>' "$VHOST_FILE")" == "1" ]] || die "Vhosten måste innehålla exakt ett </VirtualHost>."
   tmp="$(mktemp /etc/apache2/slides-vhost.XXXXXX)"
-  awk -v proxy_include="$include_line" '/<\/VirtualHost>/ { print "\t" proxy_include } { print }' "$APACHE_VHOST" >"$tmp"
-  install -m "$(stat -c '%a' "$APACHE_VHOST")" -o "$(stat -c '%U' "$APACHE_VHOST")" -g "$(stat -c '%G' "$APACHE_VHOST")" "$tmp" "$APACHE_VHOST"
+  awk -v proxy_include="$include_line" '/<\/VirtualHost>/ { print "\t" proxy_include } { print }' "$VHOST_FILE" >"$tmp"
+  mode="$(printf '%o' $((8#$(stat -c '%a' "$VHOST_FILE") & ~8#022)))"
+  install -m "$mode" -o "$(stat -c '%U' "$VHOST_FILE")" -g "$(stat -c '%G' "$VHOST_FILE")" "$tmp" "$VHOST_FILE"
   rm -f "$tmp"
 }
 
@@ -359,7 +372,7 @@ if [[ -z "$admin_hash" ]]; then admin_hash="$(create_hash)"; else info "Behålle
 
 backup_root="/var/backups/slides/install-$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 700 -o root -g root "$backup_root"
-for item in "$ENV_FILE" "$UNIT_FILE" "$PROXY_FILE" "$APACHE_VHOST"; do
+for item in "$ENV_FILE" "$UNIT_FILE" "$PROXY_FILE" "$VHOST_FILE"; do
   [[ -e "$item" ]] && cp -a "$item" "$backup_root/"
 done
 
@@ -375,7 +388,7 @@ info "Aktiverar Apache-moduler och proxyn"
 ensure_apache_modules
 ensure_apache_include
 if ! apache2ctl configtest; then
-  cp -a "$backup_root/$(basename "$APACHE_VHOST")" "$APACHE_VHOST"
+  cp -a "$backup_root/$(basename "$VHOST_FILE")" "$VHOST_FILE"
   if [[ -e "$backup_root/$(basename "$PROXY_FILE")" ]]; then cp -a "$backup_root/$(basename "$PROXY_FILE")" "$PROXY_FILE"; else rm -f "$PROXY_FILE"; fi
   apache2ctl configtest || true
   die "Apache-konfigurationen underkändes och vhosten och proxyfilen återställdes från $backup_root."
