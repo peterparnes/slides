@@ -56,21 +56,28 @@ export function createSync({
     try {
       pages = await render.pdfPages(await google.exportPdf(id));
     } catch (error) {
-      // Too large to export as PDF: fetch each slide's picture instead.
-      if (error.status !== 403 && error.reason !== 'exportSizeLimitExceeded') throw error;
+      // Too large to export as PDF: fetch each slide's picture instead. Any other error stops
+      // this presentation, which is tried again at the next sync.
+      if (error.reason !== 'exportSizeLimitExceeded') throw error;
+      console.log(`${id}: för stor för PDF-export, hämtar ${slides.length} bilder en och en`);
     }
     const shown = slides.filter(s => !s.slideProperties?.isSkipped);
     let byId = new Map();
     if (pages?.length === slides.length) byId = new Map(slides.map((s, i) => [s.objectId, pages[i]]));
     else if (pages?.length === shown.length) byId = new Map(shown.map((s, i) => [s.objectId, pages[i]]));
-    for (const s of slides)
-      if (!byId.has(s.objectId)) byId.set(s.objectId, await google.thumbnail(id, s.objectId));
+    const missing = slides.filter(s => !byId.has(s.objectId));
+    for (const [i, s] of missing.entries()) {
+      status.current = `${status.name} (bild ${i + 1}/${missing.length})`;
+      byId.set(s.objectId, await google.thumbnail(id, s.objectId));
+    }
     return byId;
   }
 
   async function readPresentation(file) {
+    const began = Date.now();
     const presentation = await google.getPresentation(file.id);
     const slides = presentation.slides || [];
+    console.log(`Läser "${file.name}" (${file.id}), ${slides.length} slides`);
     const pictures = await picturesFor(file.id, slides);
     // Each read gets a directory of its own, so the pictures the index points at now stay in
     // place until the new ones are committed, also when the same version is read again.
@@ -99,6 +106,7 @@ export function createSync({
       const oldDirs = store.write(file, read, now());
       for (const old of oldDirs)
         if (old !== dir) await rm(join(imageDir, old), { recursive: true, force: true });
+      console.log(`Klar med "${file.name}" på ${Math.round((Date.now() - began) / 1000)} s`);
     } catch (e) {
       await rm(join(imageDir, dir), { recursive: true, force: true });
       throw e;
@@ -122,6 +130,8 @@ export function createSync({
       error: null,
       current: '',
     });
+    // Remembered, so that a sync cut short by a restart carries on when the service starts again.
+    store.setSetting('syncPending', '1');
     try {
       const since = new Date(now());
       since.setUTCFullYear(since.getUTCFullYear() - years);
@@ -143,13 +153,16 @@ export function createSync({
         return full || !k || k.version !== String(f.version) || k.error;
       });
       status.total = todo.length;
+      console.log(`Synk: ${files.length} presentationer i Drive, ${todo.length} att läsa`);
       const failures = [];
       for (const file of todo) {
-        status.current = file.name;
+        status.current = status.name = file.name;
         try {
           await readPresentation(file);
         } catch (error) {
-          console.error(`Sync of ${file.id} failed:`, error.message);
+          console.error(
+            `Kunde inte läsa "${file.name}" (${file.id}): ${error.status || ''} ${error.reason || ''} ${error.message}`,
+          );
           failures.push(file.name);
           // Keep what was read before; remember the error so the next run tries again.
           if (known.has(file.id))
@@ -173,6 +186,10 @@ export function createSync({
       if (failures.length)
         status.error = `${failures.length} presentationer kunde inte läsas: ${failures.slice(0, 3).join(', ')}`;
       store.setSetting('lastSync', new Date(now()).toISOString());
+      store.setSetting('syncPending', '0');
+      console.log(
+        `Synk klar: ${status.done - failures.length} av ${status.total} lästa, ${failures.length} fel`,
+      );
     } catch (error) {
       status.error = error.message;
       console.error('Sync failed:', error);
@@ -226,8 +243,8 @@ export function createSync({
       if (!google) return;
       timer = setInterval(nightly, 5 * 60_000);
       timer.unref();
-      // The very first start fills the index right away.
-      if (!store.setting('lastSync')) start();
+      // The very first start fills the index right away, and a sync cut short by a restart goes on.
+      if (!store.setting('lastSync') || store.setting('syncPending') === '1') start();
     },
     stop: () => clearInterval(timer),
     readPresentation,

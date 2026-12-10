@@ -16,7 +16,7 @@ export function googleConfig(env) {
   return clientId && clientSecret && refreshToken ? { clientId, clientSecret, refreshToken } : null;
 }
 
-export function googleClient(config, fetchImpl = fetch) {
+export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, retryScale = 1 } = {}) {
   let cached = null;
   async function token() {
     if (cached && cached.expires > Date.now() + 60_000) return cached.value;
@@ -42,6 +42,10 @@ export function googleClient(config, fetchImpl = fetch) {
     return cached.value;
   }
 
+  // Drive answers 403 (not 429) when a quota per minute is used up; those are waited out too.
+  const RATE_REASONS = ['rateLimitExceeded', 'userRateLimitExceeded', 'RESOURCE_EXHAUSTED'];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
   async function call(url, { method = 'GET', body, raw = false, timeout = 60000 } = {}) {
     for (let attempt = 0; ; attempt++) {
       const response = await fetchImpl(url, {
@@ -53,20 +57,34 @@ export function googleClient(config, fetchImpl = fetch) {
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeout),
       });
-      // Quota (429) and passing server errors: wait and try again, a few times.
-      if ((response.status === 429 || response.status >= 500) && attempt < 4) {
-        await new Promise(r => setTimeout(r, 2000 * 2 ** attempt));
+      if (response.ok) return raw ? Buffer.from(await response.arrayBuffer()) : response.json();
+      const data = await response.json().catch(() => ({}));
+      const reason = data.error?.errors?.[0]?.reason || data.error?.status || '';
+      const quota = response.status === 429 || (response.status === 403 && RATE_REASONS.includes(reason));
+      // Quotas are counted per minute: wait up to a minute and try again. Server errors: shorter.
+      if ((quota || response.status >= 500) && attempt < 5) {
+        const after = Number(response.headers.get('retry-after'));
+        const ms =
+          after > 0 ? after * 1000 : quota ? Math.min(60000, 5000 * 2 ** attempt) : 2000 * 2 ** attempt;
+        console.log(
+          `Google ${response.status} ${reason || ''}: väntar ${Math.round(ms / 1000)} s (${attempt + 1}/5)`,
+        );
+        await wait(ms * retryScale);
         continue;
       }
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        const error = Error(data.error?.message || `Google svarade ${response.status}`);
-        error.status = response.status;
-        error.reason = data.error?.errors?.[0]?.reason || data.error?.status || '';
-        throw error;
-      }
-      return raw ? Buffer.from(await response.arrayBuffer()) : response.json();
+      const error = Error(data.error?.message || `Google svarade ${response.status}`);
+      error.status = response.status;
+      error.reason = reason;
+      throw error;
     }
+  }
+
+  // Slide pictures from the Slides API count against a small quota per minute: space them out.
+  let lastThumbnail = 0;
+  async function paced() {
+    const gap = thumbnailGap - (Date.now() - lastThumbnail);
+    if (gap > 0) await wait(gap);
+    lastThumbnail = Date.now();
   }
 
   return {
@@ -103,6 +121,7 @@ export function googleClient(config, fetchImpl = fetch) {
       }),
     /** One slide as PNG, about 1600 px wide. Slower: Google allows few of these a minute. */
     async thumbnail(presentationId, pageId) {
+      await paced();
       const data = await call(
         `${SLIDES}/presentations/${encodeURIComponent(presentationId)}/pages/${encodeURIComponent(pageId)}/thumbnail?thumbnailProperties.thumbnailSize=LARGE&thumbnailProperties.mimeType=PNG`,
       );
