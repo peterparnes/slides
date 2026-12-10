@@ -356,3 +356,59 @@ test('a sync cut short by a restart starts again when the service starts', async
     await s.close();
   }
 });
+
+test('the sync tells the web app what it is doing', async () => {
+  const google = fakeGoogle(decks());
+  const seen = [];
+  google.hooks = { onWait: null };
+  const getPresentation = google.getPresentation.bind(google);
+  let s;
+  google.getPresentation = async id => {
+    seen.push({ ...s.app.sync.status() });
+    // Google makes the sync wait for its quota once.
+    if (id === 'new') {
+      google.hooks.onWait({
+        ms: 20000,
+        status: 403,
+        reason: 'userRateLimitExceeded',
+        attempt: 1,
+        quota: true,
+      });
+      seen.push({ ...s.app.sync.status() });
+      google.hooks.onWait(null);
+    }
+    return getPresentation(id);
+  };
+  google.thumbnail = async (id, page) => {
+    seen.push({ ...s.app.sync.status() });
+    return (await import('./helpers.mjs')).picture(6);
+  };
+  s = await startApp(google);
+  try {
+    await s.login();
+    s.app.sync.start();
+    await s.app.sync.wait();
+    assert.equal(seen[0].phase, 'read');
+    assert.equal(seen[0].phaseText, 'Läser text och anteckningar');
+    assert.equal(seen[0].total, 2);
+    const waiting = seen.find(x => x.waiting);
+    assert.equal(waiting.waiting.reason, 'quota');
+    assert.ok(Date.parse(waiting.waiting.until) > Date.now() + 15000);
+    const thumbs = seen.find(x => x.phase === 'thumbs');
+    assert.deepEqual([thumbs.step, thumbs.steps], [1, 1]);
+    const done = (await s.call('/api/sync')).data;
+    assert.equal(done.running, false);
+    assert.equal(done.waiting, null);
+    assert.deepEqual([done.succeeded, done.failed, done.slidesRead], [2, 0, 5]);
+    assert.deepEqual(
+      done.recent.map(r => [r.name, r.ok, r.slides]),
+      // Newest event first.
+      [
+        ['Keynote 2026', true, 3],
+        ['Föreläsning 2024', true, 2],
+      ],
+    );
+  } finally {
+    await s.close();
+  }
+});
