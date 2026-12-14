@@ -25,14 +25,18 @@ export const stockholm = (time = Date.now()) => {
 
 /**
  * Reads the owner's presentations from Drive into the index: one picture and the text of every
- * slide. Only presentations whose Drive version changed are read again. Runs every night at
+ * slide. Only presentations whose Drive version changed are read again. `years` above 0 limits it
+ * to presentations changed in that many years; 0 reads them all. Each presentation is saved as
+ * soon as it is read, so a long first sync shows results as it goes and a restart only has the
+ * rest left to do. Runs every night at
  * `hour` (Stockholm time) and when started by hand.
  */
 export function createSync({
   store,
   google,
   imageDir,
-  years = 3,
+  years = 0,
+  regroupEvery = 25,
   hour = 3,
   backupDir = null,
   now = Date.now,
@@ -190,7 +194,11 @@ export function createSync({
     try {
       const since = new Date(now());
       since.setUTCFullYear(since.getUTCFullYear() - years);
-      const files = await google.listPresentations(since.toISOString());
+      const files = await google.listPresentations(years > 0 ? since.toISOString() : null);
+      // The created date comes with the list: set for every presentation, also those read before
+      // it was kept and those that are not read again now.
+      const created = db.prepare('UPDATE presentations SET created=? WHERE id=?');
+      for (const f of files) created.run(f.createdTime || null, f.id);
       const known = new Map(
         db
           .prepare('SELECT id, version, error FROM presentations')
@@ -227,10 +235,11 @@ export function createSync({
             db.prepare('UPDATE presentations SET error=? WHERE id=?').run(error.message, file.id);
           else
             db.prepare(
-              `INSERT INTO presentations(id,name,modified,version,url,synced,error) VALUES(?,?,?,?,?,?,?)`,
+              `INSERT INTO presentations(id,name,created,modified,version,url,synced,error) VALUES(?,?,?,?,?,?,?,?)`,
             ).run(
               file.id,
               file.name,
+              file.createdTime || null,
               file.modifiedTime,
               '',
               file.webViewLink,
@@ -239,6 +248,13 @@ export function createSync({
             );
         }
         status.done++;
+        // A long sync groups now and then, so that what is already read is grouped too.
+        if (regroupEvery && status.done % regroupEvery === 0 && status.done < todo.length) {
+          const reading = { phase: status.phase, phaseText: status.phaseText };
+          phase('group');
+          status.groups = await store.regroup();
+          Object.assign(status, reading);
+        }
         if (durations.length)
           status.remainingSeconds = Math.round(
             (durations.reduce((a, b) => a + b, 0) / durations.length) * (status.total - status.done),

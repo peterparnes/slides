@@ -42,6 +42,7 @@ export interface Slide {
   id: number;
   presentationId: string;
   presentation: string;
+  created: string | null;
   modified: string;
   position: number;
   title: string;
@@ -59,6 +60,7 @@ export interface Slide {
 export interface Presentation {
   id: string;
   name: string;
+  created: string | null;
   modified: string;
   url: string;
   lang: Lang;
@@ -99,6 +101,10 @@ export interface SyncStatus {
     error?: string;
   }[];
 }
+
+/** The year a presentation was made (the year it was changed, until the created date is known). */
+export const yearOf = (p: { created: string | null; modified: string }) =>
+  Number((p.created || p.modified).slice(0, 4));
 
 export const imageUrl = (id: number, size: "s" | "l") =>
   `/api/images/${id}-${size}.webp`;

@@ -9,7 +9,8 @@ const server = createApp({
   origin: process.env.PUBLIC_ORIGIN,
   secure: process.env.COOKIE_SECURE !== 'false',
   googleConfig: googleConfig(process.env),
-  syncYears: Number(process.env.SYNC_YEARS || 3),
+  // 0 (the default) reads every presentation, however old.
+  syncYears: Number(process.env.SYNC_YEARS || 0),
   syncHour: Number(process.env.SYNC_HOUR || 3),
 });
 server.listen(Number(process.env.PORT || 3106), '127.0.0.1', () =>

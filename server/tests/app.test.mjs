@@ -412,3 +412,78 @@ test('the sync tells the web app what it is doing', async () => {
     await s.close();
   }
 });
+
+test('every presentation is read, filtered by the year it was made, with statistics', async () => {
+  const d = decks();
+  d.old.createdTime = '2015-05-04T21:30:00Z';
+  d.new.createdTime = '2018-02-10T09:00:00Z';
+  d.ancient = {
+    name: 'Gammal föreläsning',
+    createdTime: '2012-09-01T08:00:00Z',
+    modifiedTime: '2013-01-01T10:00:00Z',
+    version: '2',
+    slides: [{ id: 'c1', title: 'Frågor?', body: '', seed: 7 }],
+  };
+  const google = fakeGoogle(d);
+  const s = await startApp(google);
+  try {
+    await s.login();
+    s.app.sync.start();
+    await s.app.sync.wait();
+    // No time limit: the list asks Drive for every presentation.
+    assert.deepEqual(
+      google.calls.find(c => c[0] === 'list'),
+      ['list', null],
+    );
+    assert.equal((await s.call('/api/slides?grouped=0')).data.total, 6);
+
+    const titles = async query =>
+      (await s.call('/api/slides?grouped=0&' + query)).data.slides.map(x => x.title).sort();
+    assert.deepEqual(await titles('from=2012&to=2012'), ['Frågor?']);
+    assert.deepEqual(await titles('from=2015&to=2015'), ['Mobile learning', 'Välkommen till kursen']);
+    assert.equal((await titles('from=2016')).length, 3);
+    assert.equal((await titles('to=2015')).length, 3);
+    assert.equal((await s.call('/api/slides?from=abc')).status, 400);
+
+    // A created date that was not kept before is filled in at the next sync, without reading again.
+    s.app.store.db.prepare('UPDATE presentations SET created=NULL').run();
+    const reads = google.calls.filter(c => c[0] === 'get').length;
+    s.app.sync.start();
+    await s.app.sync.wait();
+    assert.equal(google.calls.filter(c => c[0] === 'get').length, reads);
+    assert.deepEqual(await titles('from=2012&to=2012'), ['Frågor?']);
+
+    const stats = (await s.call('/api/stats')).data;
+    assert.equal(stats.totals.presentations, 3);
+    assert.equal(stats.totals.slides, 6);
+    assert.deepEqual(
+      stats.years.map(y => [y.year, y.presentations, y.slides]),
+      [
+        [2012, 1, 1],
+        [2015, 1, 2],
+        [2018, 1, 3],
+      ],
+    );
+    assert.equal(stats.curiosities.oldest.name, 'Gammal föreläsning');
+    assert.equal(stats.curiosities.largest.name, 'Keynote 2026');
+    assert.equal(stats.curiosities.questionSlides, 1);
+    assert.equal(stats.curiosities.mostReused.size, 2);
+    // 21:30 UTC in May is 23:30 in Stockholm: one of three made at night.
+    assert.equal(stats.hours[23], 1);
+    assert.equal(
+      stats.weekdays.reduce((a, b) => a + b),
+      3,
+    );
+    assert.ok(Math.abs(stats.curiosities.nightShare - 1 / 3) < 1e-9);
+
+    const mcp = await s.app.mcp.handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'search_slides', arguments: { from_year: 2018, to_year: 2018, grouped: false } },
+    });
+    assert.equal(JSON.parse(mcp.result.content[0].text).total, 3);
+  } finally {
+    await s.close();
+  }
+});

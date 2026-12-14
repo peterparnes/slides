@@ -86,6 +86,7 @@ export function fakeGoogle(decks) {
       return Object.entries(decks).map(([id, d]) => ({
         id,
         name: d.name,
+        createdTime: d.createdTime || d.modifiedTime,
         modifiedTime: d.modifiedTime,
         version: d.version,
         webViewLink: `https://docs.google.com/presentation/d/${id}/edit?usp=drivesdk`,

@@ -96,13 +96,13 @@ export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, r
 
   return {
     hooks,
-    /** The presentations the account owns, changed after `since` (an ISO time). */
-    async listPresentations(since) {
+    /** The presentations the account owns; with `since` (an ISO time) only those changed after it. */
+    async listPresentations(since = null) {
       const q = [
         `mimeType='${PRESENTATION_MIME}'`,
         `'me' in owners`,
         'trashed=false',
-        `modifiedTime > '${since}'`,
+        ...(since ? [`modifiedTime > '${since}'`] : []),
       ].join(' and ');
       const files = [];
       let pageToken = '';
@@ -111,7 +111,7 @@ export function googleClient(config, fetchImpl = fetch, { thumbnailGap = 1500, r
           q,
           pageSize: '100',
           orderBy: 'modifiedTime desc',
-          fields: 'nextPageToken,files(id,name,modifiedTime,version,webViewLink)',
+          fields: 'nextPageToken,files(id,name,createdTime,modifiedTime,version,webViewLink)',
           ...(pageToken ? { pageToken } : {}),
         });
         const data = await call(`${DRIVE}/files?${params}`);

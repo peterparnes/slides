@@ -4,12 +4,15 @@ Alla slides i Peters egna Google Slides-presentationer på ett ställe: https://
 
 - **Översikt:** rutnät med en bild av varje slide, storleksreglage, förstoring med text, anteckningar och alla versioner.
 - **Språk:** gissas per slide (svenska, engelska, övrigt, okänt) och kan rättas för hand; rättelsen ligger kvar vid nästa synk.
-- **Sök:** i titel, text, talaranteckningar och presentationens namn (SQLite FTS5, ordbörjan, med eller utan å, ä, ö).
+- **Sök:** i titel, text, talaranteckningar och presentationens namn (SQLite FTS5, ordbörjan, med eller utan å, ä, ö), och filtrera på startår och slutår (året presentationen skapades i Drive).
+- **Statistik** (`#statistik`): presentationer och slides per år, en graf över när presentationerna skapades, månad, veckodag och tid på dygnet, vanligaste orden i rubrikerna och lite kuriosa.
 - **Nästan lika slides** visas en gång, den nyaste först, med antal versioner. Två slides räknas som lika när texten nästan är densamma, eller när bilden nästan är densamma och orden stämmer.
 - **Kopiera:** som bild (PNG till urklipp), redigerbart via "Öppna i Slides" och Ctrl+C/Ctrl+V, eller via korgen som skapar en ny presentation i Drive med valda slides som helsidesbilder och en länk till källan i anteckningarna.
 - **MCP:** Claude och ChatGPT kan söka, visa slides och skapa presentationer av valda slides (adress `https://slides.parnes.com/api/mcp`, inloggning med OAuth som i lb3).
 
-Bara presentationer som Peter själv äger och som ändrats de senaste 3 åren läses (`SYNC_YEARS`). PowerPoint-filer tas inte med.
+Alla presentationer som Peter själv äger läses, hur gamla de än är. `SYNC_YEARS=3` i `/etc/slides.env` begränsar till dem som ändrats de senaste tre åren. PowerPoint-filer tas inte med.
+
+Första synken av flera hundra presentationer tar timmar. Varje presentation sparas så fort den är läst och syns direkt i sökningen; nästan lika slides grupperas efter var 25:e presentation och när synken är klar. Startas tjänsten om fortsätter synken med dem som är kvar, och nattens synk hoppas över medan en synk redan pågår. Bilderna i `/var/lib/slides/images` växer i takt med antalet slides, så se till att det finns diskutrymme.
 
 ## Så fungerar det
 
