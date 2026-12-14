@@ -32,6 +32,14 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS lang_overrides(presentation_id TEXT NOT NULL, object_id TEXT NOT NULL,
       lang TEXT NOT NULL, PRIMARY KEY(presentation_id, object_id));
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  // Added later: when the presentation was made in Drive.
+  if (
+    !db
+      .prepare('PRAGMA table_info(presentations)')
+      .all()
+      .some(c => c.name === 'created')
+  )
+    db.exec('ALTER TABLE presentations ADD COLUMN created TEXT');
   return db;
 }
 
@@ -51,10 +59,20 @@ const majority = langs => {
   return best ? best[0] : 'unknown';
 };
 
+// The year a presentation was made; before the created date is known, the year it was changed.
+const YEAR = `CAST(substr(COALESCE(p.created, p.modified), 1, 4) AS INTEGER)`;
+const year = (v, name) => {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1990 || n > 2100) throw fault(400, `Ogiltigt ${name}.`);
+  return n;
+};
+
 const publicSlide = r => ({
   id: r.id,
   presentationId: r.presentation_id,
   presentation: r.name,
+  created: r.created,
   modified: r.modified,
   position: r.position,
   title: r.title,
@@ -70,7 +88,7 @@ export function slideStore(db) {
   const get = id =>
     db
       .prepare(
-        `SELECT s.*, p.name, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id WHERE s.id=?`,
+        `SELECT s.*, p.name, p.created, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id WHERE s.id=?`,
       )
       .get(id);
 
@@ -88,17 +106,37 @@ export function slideStore(db) {
     presentations: () =>
       db
         .prepare(
-          'SELECT id, name, modified, url, lang, slide_count AS slideCount, synced, error FROM presentations ORDER BY modified DESC',
+          'SELECT id, name, created, modified, url, lang, slide_count AS slideCount, synced, error FROM presentations ORDER BY modified DESC',
         )
         .all(),
 
     /**
      * Slides matching the filters, newest presentation first. With `grouped`, near-identical slides
-     * are shown once: the newest matching member of each group, with the group's size.
+     * are shown once: the newest matching member of each group, with the group's size. `fromYear`
+     * and `toYear` keep presentations made in those years (both included).
      */
-    search({ q = '', lang = '', presentation = '', grouped = true, offset = 0, limit = 120 } = {}) {
+    search({
+      q = '',
+      lang = '',
+      presentation = '',
+      fromYear = null,
+      toYear = null,
+      grouped = true,
+      offset = 0,
+      limit = 120,
+    } = {}) {
       const where = [],
         args = [];
+      const from = year(fromYear, 'startår'),
+        to = year(toYear, 'slutår');
+      if (from !== null) {
+        where.push(`${YEAR} >= ?`);
+        args.push(from);
+      }
+      if (to !== null) {
+        where.push(`${YEAR} <= ?`);
+        args.push(to);
+      }
       const match = ftsQuery(q);
       if (q && !match) return { total: 0, slides: [] };
       if (match) {
@@ -116,7 +154,7 @@ export function slideStore(db) {
       }
       const rows = db
         .prepare(
-          `SELECT s.*, p.name, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id
+          `SELECT s.*, p.name, p.created, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id
            ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.modified DESC, s.position`,
         )
         .all(...args);
@@ -141,7 +179,7 @@ export function slideStore(db) {
       if (!row) throw fault(404, 'Sliden finns inte.');
       const rows = db
         .prepare(
-          `SELECT s.*, p.name, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id
+          `SELECT s.*, p.name, p.created, p.modified, p.url FROM slides s JOIN presentations p ON p.id=s.presentation_id
            WHERE s.group_id=? ORDER BY p.modified DESC, s.position`,
         )
         .all(row.group_id ?? row.id);
@@ -205,12 +243,14 @@ export function slideStore(db) {
       db.exec('BEGIN');
       try {
         db.prepare(
-          `INSERT INTO presentations(id,name,modified,version,url,lang,slide_count,synced,error) VALUES(?,?,?,?,?,?,?,?,NULL)
-           ON CONFLICT(id) DO UPDATE SET name=excluded.name, modified=excluded.modified, version=excluded.version,
+          `INSERT INTO presentations(id,name,created,modified,version,url,lang,slide_count,synced,error) VALUES(?,?,?,?,?,?,?,?,?,NULL)
+           ON CONFLICT(id) DO UPDATE SET name=excluded.name, created=COALESCE(excluded.created, created),
+             modified=excluded.modified, version=excluded.version,
              url=excluded.url, lang=excluded.lang, slide_count=excluded.slide_count, synced=excluded.synced, error=NULL`,
         ).run(
           file.id,
           file.name,
+          file.createdTime || null,
           file.modifiedTime,
           String(file.version),
           file.webViewLink,

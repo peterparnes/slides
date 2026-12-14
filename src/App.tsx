@@ -3,10 +3,25 @@ import { api, ApiError, setCsrf } from "./api";
 import Login from "./Login";
 import Browser from "./Browser";
 import ConnectRequest from "./ConnectRequest";
+import Stats from "./Stats";
 
 export default function App() {
   const [state, setState] = useState<"loading" | "login" | "in">("loading");
   const pending = new URLSearchParams(location.search).get("koppla");
+  const [page, setPage] = useState(location.hash);
+  useEffect(() => {
+    let behind = 0;
+    const onHash = () => {
+      const stats = location.hash === "#statistik";
+      if (stats) behind = scrollY;
+      setPage(location.hash);
+      // The statistics open at the top; going back returns to the same place among the slides.
+      const top = stats || location.hash.startsWith("#sok=");
+      requestAnimationFrame(() => scrollTo(0, top ? 0 : behind));
+    };
+    addEventListener("hashchange", onHash);
+    return () => removeEventListener("hashchange", onHash);
+  }, []);
 
   useEffect(() => {
     api<{ csrf: string }>("session")
@@ -36,5 +51,14 @@ export default function App() {
       />
     );
   if (pending) return <ConnectRequest id={pending} />;
-  return <Browser onLogout={() => setState("login")} />;
+  // The slides stay in place behind the statistics page, with their filters and scroll.
+  const stats = page === "#statistik";
+  return (
+    <>
+      {stats && <Stats onLogout={() => setState("login")} />}
+      <div hidden={stats}>
+        <Browser onLogout={() => setState("login")} />
+      </div>
+    </>
+  );
 }

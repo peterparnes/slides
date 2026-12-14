@@ -8,10 +8,12 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { fault } from './http.mjs';
 import { LANGUAGES } from './lang.mjs';
+import { statistics } from './stats.mjs';
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const INSTRUCTIONS = `Slides indexes the slides in Peter Parnes's own Google Slides presentations in Google Drive (those changed in the last three years).
-- search_slides finds slides by words in their title, text, speaker notes or presentation name, and filters by language (sv, en, other, unknown). Near-identical slides are grouped and shown once, newest first; group_size says how many versions there are.
+const INSTRUCTIONS = `Slides indexes the slides in Peter Parnes's own Google Slides presentations in Google Drive (all of them, back to the first ones in Drive).
+- search_slides finds slides by words in their title, text, speaker notes or presentation name, and filters by language (sv, en, other, unknown) and by the years the presentations were made (from_year, to_year). Near-identical slides are grouped and shown once, newest first; group_size says how many versions there are.
+- slide_statistics gives counts per year, when presentations were made and some curiosities.
 - get_slide shows one slide's text and picture; slide_versions lists every version of it, newest first.
 - set_slide_language sets the language of one or more slides by hand (it outlives later syncs); an empty language goes back to the guess.
 - create_presentation puts chosen slides, as pictures, in a new Google Slides presentation in Peter's Drive and returns its link. Ask before creating one unless Peter asked for it.
@@ -23,6 +25,7 @@ const brief = s => ({
   title: s.title,
   presentation: s.presentation,
   slide: s.position + 1,
+  created: s.created,
   modified: s.modified,
   language: s.lang,
   group_size: s.groupSize,
@@ -45,6 +48,8 @@ export function mcpServer({ store, sync, basket, imageDir }) {
           query: { type: 'string', description: 'Words that must all occur (prefix match).' },
           language: { type: 'string', enum: LANGUAGES },
           presentation_id: { type: 'string' },
+          from_year: { type: 'integer', description: 'Only presentations made this year or later.' },
+          to_year: { type: 'integer', description: 'Only presentations made this year or earlier.' },
           grouped: { type: 'boolean', description: 'Show near-identical slides once (default true).' },
           limit: { type: 'integer', minimum: 1, maximum: 100 },
           offset: { type: 'integer', minimum: 0 },
@@ -56,12 +61,23 @@ export function mcpServer({ store, sync, basket, imageDir }) {
           q: args.query || '',
           lang: args.language || '',
           presentation: args.presentation_id || '',
+          fromYear: args.from_year ?? null,
+          toYear: args.to_year ?? null,
           grouped: args.grouped !== false,
           limit: Math.min(100, args.limit || 25),
           offset: args.offset || 0,
         });
         return { total: r.total, slides: r.slides.map(brief) };
       },
+    },
+    {
+      name: 'slide_statistics',
+      title: 'Statistik',
+      description:
+        'Statistics about the presentations: per year (by created date), per month, weekday and hour, and curiosities such as the busiest year, the largest presentation and the most reused slide.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: true },
+      run: () => statistics(store.db),
     },
     {
       name: 'list_presentations',

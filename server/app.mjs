@@ -9,6 +9,7 @@ import { mcpServer } from './mcp.mjs';
 import { createRouter, fault, readBinary, readJson, sendBytes, sendJson } from './http.mjs';
 import { openDatabase, slideStore } from './store.mjs';
 import { createSync } from './sync.mjs';
+import { statistics } from './stats.mjs';
 import { basketService } from './basket.mjs';
 import { googleClient } from './google.mjs';
 
@@ -26,7 +27,7 @@ export function createApp({
   secure = true,
   google = null,
   googleConfig = null,
-  syncYears = 3,
+  syncYears = 0,
   syncHour = 3,
   schedule = true,
   render,
@@ -140,6 +141,8 @@ export function createApp({
             q: p.get('q') || '',
             lang: p.get('lang') || '',
             presentation: p.get('presentation') || '',
+            fromYear: p.get('from') || null,
+            toYear: p.get('to') || null,
             grouped: p.get('grouped') !== '0',
             offset: p.get('offset') || 0,
             limit: p.get('limit') || 120,
@@ -173,6 +176,7 @@ export function createApp({
       handler: ({ send }) =>
         send(200, { presentations: store.presentations(), languages: store.languageCounts() }),
     },
+    { method: 'GET', path: '/api/stats', handler: ({ send }) => send(200, statistics(db)) },
     { method: 'GET', path: '/api/sync', handler: ({ send }) => send(200, sync.status()) },
     {
       method: 'POST',

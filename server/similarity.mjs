@@ -65,12 +65,35 @@ export function groupSlides(slides, { maxBits = 6, minText = 0.8 } = {}) {
     if (ra !== rb) parent.set(ra, rb);
   };
   const sh = slides.map(s => shingles(s.text));
+  // Only pairs that can be similar are compared, so thousands of presentations group in seconds:
+  // longer texts must share a word trigram, and short texts must be the same words (equal short
+  // texts always have the same number of words, so never pair with a long one).
+  const hashes = slides.map(s => (s.dhash ? splitHash(s.dhash) : null));
+  const byShingle = new Map(),
+    byShort = new Map();
   for (let i = 0; i < slides.length; i++)
-    for (let j = i + 1; j < slides.length; j++) {
-      const a = slides[i],
-        b = slides[j];
-      if (similar(a, b, sh[i], sh[j], maxBits, minText)) union(a.id, b.id);
+    if (sh[i].size)
+      for (const x of sh[i]) {
+        if (!byShingle.has(x)) byShingle.set(x, []);
+        byShingle.get(x).push(i);
+      }
+    else {
+      const key = normal(slides[i].text);
+      if (!byShort.has(key)) byShort.set(key, []);
+      byShort.get(key).push(i);
     }
+  const compare = (i, j) => {
+    if (similar(slides[i], slides[j], sh[i], sh[j], hashes[i], hashes[j], maxBits, minText))
+      union(slides[i].id, slides[j].id);
+  };
+  for (let i = 0; i < slides.length; i++) {
+    if (!sh[i].size) continue;
+    const seen = new Set();
+    for (const x of sh[i]) for (const j of byShingle.get(x)) if (j > i) seen.add(j);
+    for (const j of seen) compare(i, j);
+  }
+  for (const list of byShort.values())
+    for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) compare(list[a], list[b]);
   const members = new Map();
   for (const s of slides) {
     const root = find(s.id);
@@ -85,10 +108,17 @@ export function groupSlides(slides, { maxBits = 6, minText = 0.8 } = {}) {
   return result;
 }
 
-function similar(a, b, sa, sb, maxBits, minText) {
+const splitHash = hex => [parseInt(hex.slice(0, 8), 16) | 0, parseInt(hex.slice(8, 16), 16) | 0];
+const bits32 = x => {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+};
+
+function similar(a, b, sa, sb, ha, hb, maxBits, minText) {
   const text = jaccard(sa, sb);
   if (text >= minText) return true;
-  if (!a.dhash || !b.dhash || hamming(a.dhash, b.dhash) > maxBits) return false;
+  if (!ha || !hb || bits32(ha[0] ^ hb[0]) + bits32(ha[1] ^ hb[1]) > maxBits) return false;
   if (sa.size && sb.size) return text >= 0.5;
   // Short texts (a title, "Tack!") or none at all, as on a photo: the words must be the same.
   return normal(a.text) === normal(b.text);

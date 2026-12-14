@@ -18,10 +18,15 @@ if (process.argv.includes('--check')) {
     console.error('Sätt GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET och GOOGLE_REFRESH_TOKEN.');
     process.exit(1);
   }
+  const years = Number(process.env.SYNC_YEARS || 0);
   const since = new Date();
-  since.setUTCFullYear(since.getUTCFullYear() - Number(process.env.SYNC_YEARS || 3));
-  const files = await googleClient(config).listPresentations(since.toISOString());
-  console.log(`${files.length} presentationer ändrade sedan ${since.toISOString().slice(0, 10)}:`);
+  since.setUTCFullYear(since.getUTCFullYear() - years);
+  const files = await googleClient(config).listPresentations(years > 0 ? since.toISOString() : null);
+  console.log(
+    years > 0
+      ? `${files.length} presentationer ändrade sedan ${since.toISOString().slice(0, 10)}:`
+      : `${files.length} presentationer:`,
+  );
   for (const f of files) console.log(`  ${f.modifiedTime.slice(0, 10)}  ${f.name}`);
   process.exit(0);
 }
