@@ -13,6 +13,7 @@ const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const INSTRUCTIONS = `Slides indexes the slides in Peter Parnes's own Google Slides presentations in Google Drive (those changed in the last three years).
 - search_slides finds slides by words in their title, text, speaker notes or presentation name, and filters by language (sv, en, other, unknown). Near-identical slides are grouped and shown once, newest first; group_size says how many versions there are.
 - get_slide shows one slide's text and picture; slide_versions lists every version of it, newest first.
+- set_slide_language sets the language of one or more slides by hand (it outlives later syncs); an empty language goes back to the guess.
 - create_presentation puts chosen slides, as pictures, in a new Google Slides presentation in Peter's Drive and returns its link. Ask before creating one unless Peter asked for it.
 - Each slide has a url that opens it in Google Slides, where it can be copied with its formatting.
 - Answer Peter in Swedish unless asked otherwise.`;
@@ -98,6 +99,42 @@ export function mcpServer({ store, sync, basket, imageDir }) {
       inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
       annotations: { readOnlyHint: true },
       run: args => ({ versions: store.group(int(args.id, 'id')).map(brief) }),
+    },
+    {
+      name: 'set_slide_language',
+      title: 'Sätt språk på slides',
+      description:
+        'Set the language of one or more slides by hand. It is kept through later syncs. An empty language goes back to the automatic guess.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slide_ids: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 500 },
+          language: { type: 'string', enum: [...LANGUAGES, ''] },
+        },
+        required: ['slide_ids', 'language'],
+      },
+      annotations: { idempotentHint: true },
+      run: args => {
+        const ids = Array.isArray(args.slide_ids) ? args.slide_ids : [];
+        if (!ids.length || ids.length > 500) throw fault(400, 'Ange 1–500 slides.');
+        const lang = args.language ?? '';
+        if (lang && !LANGUAGES.includes(lang)) throw fault(400, 'Okänt språk.');
+        const changed = [];
+        const missing = [];
+        for (const id of ids) {
+          try {
+            changed.push(store.setLanguage(int(id, 'id'), lang));
+          } catch (error) {
+            if (error.status !== 404) throw error;
+            missing.push(id);
+          }
+        }
+        return {
+          changed: changed.length,
+          missing,
+          slides: changed.map(s => ({ id: s.id, language: s.lang })),
+        };
+      },
     },
     {
       name: 'create_presentation',

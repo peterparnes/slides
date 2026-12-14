@@ -78,4 +78,4 @@ Felsökning: `sudo journalctl -u slides -f` visar synken presentation för prese
 
 ## MCP-koppling
 
-I Claude: Inställningar → Kopplingar → Lägg till anpassad koppling → `https://slides.parnes.com/api/mcp`. Du skickas till slides.parnes.com för att logga in och godkänna. Kopplingar syns och kan tas bort under ⚙︎. Verktyg: `search_slides`, `list_presentations`, `get_slide`, `slide_versions`, `create_presentation`, `sync_status`, `start_sync`.
+I Claude: Inställningar → Kopplingar → Lägg till anpassad koppling → `https://slides.parnes.com/api/mcp`. Du skickas till slides.parnes.com för att logga in och godkänna. Kopplingar syns och kan tas bort under ⚙︎. Verktyg: `search_slides`, `list_presentations`, `get_slide`, `slide_versions`, `set_slide_language`, `create_presentation`, `sync_status`, `start_sync`.
