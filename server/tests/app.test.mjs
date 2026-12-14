@@ -269,6 +269,26 @@ test('MCP needs a token and lists its tools', async () => {
       params: { name: 'get_slide', arguments: { id: data.slides[0].id } },
     });
     assert.equal(shown.result.content[1].type, 'image');
+    const set = await s.app.mcp.handle({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'set_slide_language',
+        arguments: { slide_ids: [data.slides[0].id, 999999], language: 'en' },
+      },
+    });
+    const setData = JSON.parse(set.result.content[0].text);
+    assert.equal(setData.changed, 1);
+    assert.deepEqual(setData.missing, [999999]);
+    assert.equal(s.app.store.detail(data.slides[0].id).lang, 'en');
+    const bad = await s.app.mcp.handle({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'set_slide_language', arguments: { slide_ids: [data.slides[0].id], language: 'fi' } },
+    });
+    assert.equal(bad.result.isError, true);
   } finally {
     await s.close();
   }
