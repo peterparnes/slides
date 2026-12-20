@@ -259,6 +259,13 @@ export function createApp({
       }
       return true;
     }
+    // For install.sh and the Dashboard: the service is up and the database answers. Says nothing
+    // about the slides, so it needs no login.
+    if (path === '/api/health' && req.method === 'GET') {
+      db.prepare('SELECT 1').get();
+      send(200, { ok: true, service: 'slides', syncing: sync.status().running });
+      return true;
+    }
     const shared = /^\/api\/share\/([a-f0-9]{48})\.png$/.exec(path);
     if (shared && req.method === 'GET') {
       const png = await basket.sharedImage(shared[1]);
